@@ -64,39 +64,61 @@ for row = 1:n
     elseif i == 6
         I = rot90(I,1);
     end
-    s = size(I,2)/1400;
+    sx = size(I,2)/1400;
+    sy = size(I,1)/1050;
     J = imresize(I,[1050 1400]);
     tick = findTicks(J,rulerX(i,:));
     t = 10:10:120;
-    scaleFit = polyfit(t,tick*s,1);
-    slope = (tick(4:end)-tick(1:end-3))*s/30;
-    mids = (tick(4:end)+tick(1:end-3))*s/2;
+    scaleFit = polyfit(t,tick*sx,1);
+    slope = (tick(4:end)-tick(1:end-3))*sx/30;
+    mids = (tick(4:end)+tick(1:end-3))*sx/2;
     edgeFit = polyfit(trayX,trayY(i,:),2);
-    [scaleY, peaks] = matVerticalScale(J,i,scaleFit(1)/s);
-    scaleY = scaleY*s;
+    [scaleY, peaks] = matVerticalScale(J,i,scaleFit(1)/sy);
+    scaleY = scaleY*sy;
+    if peaks == 0
+        warning('PelletAnalysis:VerticalCalibrationFallback', ...
+            'Photo %s: mat grid could not be calibrated. Using the ruler scale for both axes.', ...
+            files(i));
+    end
     calibration(row,:) = [scaleFit(1) min(slope) max(slope) scaleY peaks];
 
-    base = round(offset(i)*s);
-    roi = I(base+(1:round(110*s)),:,:);
+    base = round(offset(i)*sy);
+    cropRows = base+(1:round(110*sy));
+    assert(~isempty(cropRows) && cropRows(1)>0 && cropRows(end)<=size(I,1), ...
+        'PelletAnalysis:InvalidCrop','Pellet row crop is outside photo %s.',files(i));
+    roi = I(cropRows,:,:);
     red = imgaussfilt(double(roi(:,:,1)),1);
     green = imgaussfilt(double(roi(:,:,2)),1);
-    edge = polyval(edgeFit,(1:size(roi,2))/s)*s;
-    xSeed = round(centers{i}*s);
+    edge = polyval(edgeFit,(1:size(roi,2))/sx)*sy;
+    xSeed = round(centers{i}*sx);
     m = numel(xSeed);
     reasons = repmat("measured",m,1);
     reasons(faceOn{i}) = "face_visible";
     reasons(overlap{i}) = "overlap";
     reasons(clipped{i}) = "image_edge";
-    [measurements,boundaries,seed,status] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,s,135,0);
-    [lower,~,~,~] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,s,125,-1);
-    [upper,~,~,~] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,s,145,1);
+    [measurements,boundaries,seed,status] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,[sx sy],135,0);
     for j=1:m
         if reasons(j)=="measured" && status(j)~="ok"
             reasons(j) = status(j);
         end
     end
     kept = reasons=="measured";
-    sensitivity = abs(lower(:,1)-upper(:,1));
+    if ~any(kept)
+        warning('PelletAnalysis:NoMeasurements', ...
+            'Photo %s: no candidate yielded a usable measurement.',files(i));
+    end
+    % Include the nominal thickness and vary one setting at a time.
+    % A missing or rejected contour makes the sensitivity range unavailable.
+    alternateSettings = [125 0; 145 0; 135 -1; 135 1];
+    scenarioThickness = [measurements(:,1) NaN(m,size(alternateSettings,1))];
+    for k = 1:size(alternateSettings,1)
+        [scenario,~,~,scenarioStatus] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,[sx sy], ...
+            alternateSettings(k,1),alternateSettings(k,2));
+        validScenario = kept & scenarioStatus=="ok";
+        scenarioThickness(validScenario,k+1) = scenario(validScenario,1);
+    end
+    sensitivity = max(scenarioThickness,[],2,'includemissing') - ...
+        min(scenarioThickness,[],2,'includemissing');
     measurements(~kept,:) = NaN;
     sensitivity(~kept) = NaN;
     raw = [raw; table(repmat(files(i),m,1),(1:m)',reasons,seed(:,1),seed(:,2)+base, ...
@@ -116,7 +138,7 @@ for row = 1:n
             plot(ax,b(:,2),b(:,1),'-','Color',color,'LineWidth',1);
         end
         x = xSeed(j);
-        text(ax,x,100*s,string(j),'FontSize',7,'HorizontalAlignment','center', ...
+        text(ax,x,100*sy,string(j),'FontSize',7,'HorizontalAlignment','center', ...
             'Color',color,'FontWeight','bold','BackgroundColor',[.16 .18 .18],'Margin',.5);
     end
     title(ax,sprintf('%s   |   %d measured / %d visible',strrep(files(i),'_','\_'),sum(kept),m), ...
@@ -162,7 +184,9 @@ tiles = tiledlayout(fig,1,2,'TileSpacing','compact','Padding','compact');
 ax = nexttile(tiles);
 valid = raw.Status=="measured";
 histogram(ax,raw.Thickness_mm(valid),'BinWidth',.15,'FaceColor',[.05 .44 .48],'EdgeColor','white');
-xline(ax,results(end,5),'k--','Median');
+if any(valid)
+    xline(ax,results(end,5),'k--','Median');
+end
 xlabel(ax,'Projected thickness (mm)'); ylabel(ax,'Appearances');
 title(ax,sprintf('Pooled distribution (n = %d)',accepted(end)));
 grid(ax,'on');
@@ -170,8 +194,10 @@ ax = nexttile(tiles);
 hold(ax,'on');
 for i=1:n
     values = raw.Thickness_mm(valid & raw.Photo==files(photoIds(i)));
-    scatter(ax,repmat(i,numel(values),1),values,18,[.18 .53 .58],'filled','MarkerFaceAlpha',.38);
-    plot(ax,i,median(values),'dk','MarkerFaceColor','k','MarkerSize',5);
+    if ~isempty(values)
+        scatter(ax,repmat(i,numel(values),1),values,18,[.18 .53 .58],'filled','MarkerFaceAlpha',.38);
+        plot(ax,i,median(values),'dk','MarkerFaceColor','k','MarkerSize',5);
+    end
 end
 xticks(ax,1:n); xticklabels(ax,compose('%02d',photoIds));
 xlim(ax,[.6 n+.4]); xlabel(ax,'Side photo'); ylabel(ax,'Projected thickness (mm)');
@@ -236,11 +262,13 @@ if ~isempty(best)
 end
 end
 
-function [M,B,S,status] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,s,threshold,shift)
+function [M,B,S,status] = segmentRow(red,green,edge,xSeed,mids,slope,scaleY,pixelScale,threshold,shift)
 [h,w]=size(red);
-foreground=(red>threshold & red-green>-13) & ((1:h)' <= edge+shift*s);
+s = pixelScale(1);
+sy = pixelScale(2);
+foreground=(red>threshold & red-green>-13) & ((1:h)' <= edge+shift*sy);
 foreground=imclose(foreground,strel('disk',2));
-foreground=foreground & ((1:h)' <= edge+shift*s);
+foreground=foreground & ((1:h)' <= edge+shift*sy);
 foreground=bwareaopen(foreground,160);
 holes=imfill(foreground,'holes') & ~foreground;
 foreground=foreground | (holes & ~bwareaopen(holes,80));
@@ -252,7 +280,7 @@ status=repmat("unclear_contour",m,1);
 for j=1:m
     x=xSeed(j);
     cols=max(1,x-round(5*s)):min(w,x+round(5*s));
-    rows=max(1,floor(edge(x)-46*s)):min(h,floor(edge(x)+shift*s));
+    rows=max(1,floor(edge(x)-46*sy)):min(h,floor(edge(x)+shift*sy));
     v=D(rows,cols);
     [val,k]=max(v(:));
     if val>5*s

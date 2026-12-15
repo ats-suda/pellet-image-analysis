@@ -41,6 +41,17 @@ The projected thickness is the minimum Feret diameter, or the smallest distance 
 
 Each CSV row can be traced to its label in the overlay. Side-view CSVs retain excluded appearances and their reasons. If the same pellet appears in more than one photo, the pooled summary counts each appearance.
 
+
+## Interpreting the results
+
+- In the side-view summary CSV, `Visible` is the number of pellet candidates configured in the script. `Measured` is the number that produced a usable measurement. A photo with zero measurements generates a warning, and its summary statistics are `NaN`.
+- The script warns if it cannot calibrate the vertical axis from the mat grid. In that case it uses the ruler scale for both axes and records `GridIntervals = 0` in the summary CSV. If accuracy matters, repeat the measurement with a photo that shows a readable grid.
+- `SensitivityRange_mm` is the difference between the maximum and minimum projected thickness across the nominal settings and runs that change the threshold or tray boundary one at a time. If any of those runs lacks a usable result, the range is `NaN`. This range does not quantify repeatability across photos or overall measurement uncertainty.
+
+## Run the tests
+
+Run `runtests('tests')` from the repository root. The tests compare the bundled photos' measurements with the reference outputs and cover a change in side-image aspect ratio, missing mat grid lines, and zero usable measurements. We used MATLAB MCP Server to run the analysis. For the post-release code review, we used MathWorks' published MATLAB Agentic Toolkit review skill, Code Analyzer, and MATLAB test execution.
+
 ## Adapting the scripts to other photos
 
 Start with one photo so you can check the settings before processing a series. Keep your original photo in a separate input folder and make a copy of the script before changing its photo-specific settings.
